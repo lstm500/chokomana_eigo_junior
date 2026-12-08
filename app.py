@@ -506,9 +506,78 @@ def _mic_raw_frontend(frontend):
         frontend = frontend.replace(warm, 'getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});stream.getTracks()', 1)
     return frontend
 
+CM_PREVIEW_HEAD_JS = r"""<script>
+// 確認モード（みまもりの「むずかしい」から開いたとき）。この画面では端末にも記録を残さない。
+(function(){const re=/[?&]cm_preview=[0-9a-fA-F-]{36}(?:&|#|$)/;let on=false;try{on=re.test(window.parent.location.search)}catch(e){}try{on=on||re.test(document.referrer||'')}catch(e){}
+ window.CM_PREVIEW=on;if(!on)return;
+ function mem(){const m=new Map();return{get length(){return m.size},key(i){return Array.from(m.keys())[i]??null},getItem(k){k=String(k);return m.has(k)?m.get(k):null},setItem(k,v){m.set(String(k),String(v))},removeItem(k){m.delete(String(k))},clear(){m.clear()}}}
+ const ls=mem(),ss=mem();
+ try{Object.defineProperty(window,'localStorage',{value:ls,configurable:true});Object.defineProperty(window,'sessionStorage',{value:ss,configurable:true});Object.defineProperty(window,'indexedDB',{value:undefined,configurable:true})}catch(e){}
+ window.CM_PREVIEW_SAFE=window.localStorage===ls;
+})();
+</script>"""
+
+ENGLISH_PREVIEW_JS = r"""<style>.cm-preview-banner{position:sticky;top:0;z-index:1300;background:#fff1c9;color:#6b4b00;border-bottom:1px solid #e2c56d;padding:6px 12px;font-size:14px;font-weight:700;text-align:center}.cm-preview-banner rt,.cm-preview-end rt{font-size:.55em}.cm-preview #connection,.cm-preview .cm-difficult-bar,.cm-preview .cm-save-panel,.cm-preview [data-cm-review]{display:none!important}.cm-preview-end{text-align:center;padding:24px 8px}.cm-preview-end h2{line-height:2.1}.cm-preview-end p{font-size:20px}</style>
+<script>
+(function(){
+ if(!window.CM_PREVIEW)return;
+ document.documentElement.classList.add('cm-preview');
+ let pargs=null,startedFor=null;
+ const ruby=s=>String(s).replace(/\{([^|{}]+)\|([^{}]+)\}/g,'<ruby>$1<rt>$2</rt></ruby>');
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const banner=document.createElement('div');banner.className='cm-preview-banner';banner.setAttribute('role','status');
+ banner.innerHTML=ruby('{確認|かくにん}モード：この{問題|もんだい}は{記録|きろく}されません');document.body.prepend(banner);
+ // 記録の送信・端末の保存・進み具合の鍵を使わない。
+ scheduleSync=function(){};
+ const baseSelect=selectItems;
+ selectItems=function(menu){
+  if(!pargs||!qmap[pargs.question_id])return baseSelect(menu);
+  if(menu.learning_stage==='matching'&&menu.presentation_mode!=='single_matching10'){
+   const other=baseSelect(menu).find(id=>id!==pargs.question_id);return other?[pargs.question_id,other]:[pargs.question_id]}
+  return [pargs.question_id]};
+ isUnlocked=function(menu){return !!menu&&menu.is_active!==false};
+ cmGraduatedUnits=new Set();
+ function outcome(){const round=state.history[0];if(!round)return '';const r=(round.responses||[]).find(x=>x.question_id===pargs?.question_id)||(round.responses||[])[0];
+  const q=r&&qmap[r.question_id];if(!q||q.correct_option_id==null)return '';return r.selected===q.correct_option_id?'{正解|せいかい}！':'{残念|ざんねん}…'}
+ function panel(text,retry){root.innerHTML='<section class="cm-preview-end"><h2>'+ruby(text)+'</h2>'+(retry?'<button type="button" class="primary" id="cmPreviewRetry">'+ruby('もう{一度|いちど} この{問題|もんだい}')+'</button>':'')+'</section>';
+  const b=document.getElementById('cmPreviewRetry');if(b)b.onclick=()=>{startedFor=null;state.current=null;go()}}
+ const baseRender=render;
+ render=function(){
+  if(state.view==='question'&&state.current)return baseRender.apply(this,arguments);
+  if(!window.CM_PREVIEW_SAFE)return panel('この{画面|がめん}では{確認|かくにん}モードを{使|つか}えません。',false);
+  if(!pargs)return panel('{問題|もんだい}を{読|よ}み{込|こ}んでいます…',false);
+  if(!pargs.found)return panel('この{問題|もんだい}は{見|み}つかりませんでした。',false);
+  if(startedFor){const o=outcome();return panel((o?o+'<br>':'')+'{確認|かくにん}が{終|お}わりました（{記録|きろく}はされていません）。',true)}
+  return panel('{問題|もんだい}を{準備|じゅんび}しています…',false)};
+ function go(){
+  if(!window.CM_PREVIEW_SAFE||!pargs||!pargs.found||!identityReady||startedFor===pargs.id)return;
+  const q=qmap[pargs.question_id],m=q&&(mmap[pargs.menu_id]||menus.find(x=>x.category_id===q.category_id&&x.difficulty_id===q.difficulty_id));
+  startedFor=pargs.id;
+  if(!q||!m){pargs={...pargs,found:false};render();return}
+  state.current=null;openLesson(m.menu_id);
+  if(state.view!=='question'){pargs={...pargs,found:false};startedFor=null;render()}
+ }
+ window.addEventListener('message',e=>{if(e.source!==parent||e.data?.type!=='streamlit:render')return;
+  const p=e.data.args?.preview_question;if(!p)return;if(!pargs||pargs.id!==p.id)pargs=p;
+  setTimeout(()=>{if(startedFor!==pargs.id){if(pargs.found)go();else render()}},0);
+ });
+})();
+</script>"""
+
+
+def _english_preview_frontend(frontend):
+    """みまもりの「むずかしい」一覧から開いた1問を、記録せずに解ける確認モード。"""
+    head = '<head><meta charset="UTF-8">'
+    assert frontend.count(head) == 1
+    frontend = frontend.replace(head, head + CM_PREVIEW_HEAD_JS, 1)
+    end = frontend.rindex('</body>')
+    return frontend[:end] + ENGLISH_PREVIEW_JS + frontend[end:]
+
+
 def component(packed_html):
     frontend = __import__('zlib').decompress(__import__('base64').b64decode(packed_html)).decode('utf-8')
     frontend = _mic_raw_frontend(frontend)
+    frontend = _english_preview_frontend(frontend)
     import streamlit.components.v1 as components
     digest = hashlib.sha256(frontend.encode()).hexdigest()[:12]
     root=Path(tempfile.gettempdir())/('cm_english_'+digest);root.mkdir(exist_ok=True,parents=True)
@@ -610,6 +679,29 @@ def cm_poll_graduation(st, state, profile, source, read_rows):
         st.rerun()
 
 
+def cm_preview_row(st, client):
+    """みまもりの「むずかしい」一覧から ?cm_preview=<その記録のID> で開かれたときの問題。"""
+    import re
+    raw = str(st.query_params.get('cm_preview') or '').strip().lower()
+    if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', raw):
+        return None
+    cached = st.session_state.get('cm_preview_row')
+    if isinstance(cached, dict) and cached.get('id') == raw:
+        return cached
+    row = {'id': raw, 'found': False}
+    if client is None:
+        return row
+    try:
+        data = (client.table('cm_watch_difficulties').select('question_id,menu_id,snapshot')
+                .eq('id', raw).eq('source_app', 'english').limit(1).execute().data)
+    except Exception:
+        return row
+    if data:
+        row.update(data[0], found=True)
+    st.session_state['cm_preview_row'] = row
+    return row
+
+
 def main():
  import streamlit as st
  st.set_page_config(page_title='ちょこまな（英語）',page_icon='🔤',layout='wide',initial_sidebar_state='collapsed')
@@ -624,6 +716,22 @@ def main():
  if url and key:
   try:client=server_client(url,key) if https(url) else None
   except Exception:err='Supabaseに接続できません。端末内で学習できます。'
+ preview=cm_preview_row(st,client)
+ if preview:
+  # 確認モード：学習者の確認・履歴・記録を行わず、1問だけ解く。画面からの保存の依頼はすべて受け付けない。
+  snap=preview.get('snapshot') if isinstance(preview.get('snapshot'),dict) else {}
+  q=snap.get('question') if isinstance(snap.get('question'),dict) else {}
+  qid=str(q.get('question_id') or preview.get('question_id') or '')
+  args=dict(menus=MENUS,questions=QUESTIONS,version=CONTENT_VERSION,hub_url=hub if https(hub) else '',identity_ready=False,linked=False,graduated_units=[],
+            preview_question={'id':preview['id'],'found':bool(preview.get('found')) and any(x.get('question_id')==qid for x in QUESTIONS),'question_id':qid,'menu_id':str(preview.get('menu_id') or '')})
+  ctx=st.session_state.get('identity')
+  if ctx:args.update(ctx,identity_ready=True)
+  event=st.cache_resource(show_spinner=False)(component)(PACKED_HTML)(**args,hub_speech_speed=None,key='cm_english_board_preview',default=None)
+  if isinstance(event,dict) and event.get('action')=='hello' and event.get('hello_id')!=st.session_state.get('last_hello'):
+   st.session_state['last_hello']=event.get('hello_id')
+   st.session_state['identity']=dict(profile_id='preview:'+preview['id'][:8],linked=False,history=[],identity_reply_id=event.get('hello_id'),connection_code='preview',link_message='確認モード（記録されません）')
+   st.rerun()
+  return
  ticket=st.query_params.get('cm_launch')
  cm_capture_plan_ticket(st.session_state,ticket)
  if ticket:
