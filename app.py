@@ -491,8 +491,24 @@ def save_records(client,profile,device,events,raw_summary):
  return dict(event_ids=[e['event_id'] for e in validated],summary=summary,medal_saved=stamped)
 
 
+
+# マイクの音声処理（エコー除去・雑音除去・自動音量調整）は使わない。Androidでは処理を入れると通話用のマイクに
+# 切り替わり、声が極端に小さく録音される（2026-12-08 ことばのテストで確認：処理あり最大-39dB／なし-6.5dB）。
+MIC_RAW_OLD = "getUserMedia({audio:true});const mime="
+MIC_RAW_NEW = "getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});const mime="
+
+
+def _mic_raw_frontend(frontend):
+    assert frontend.count(MIC_RAW_OLD) == 1, 'mic recorder hook'
+    frontend = frontend.replace(MIC_RAW_OLD, MIC_RAW_NEW, 1)
+    warm = 'getUserMedia({audio:true});stream.getTracks()'
+    if frontend.count(warm) == 1:
+        frontend = frontend.replace(warm, 'getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});stream.getTracks()', 1)
+    return frontend
+
 def component(packed_html):
     frontend = __import__('zlib').decompress(__import__('base64').b64decode(packed_html)).decode('utf-8')
+    frontend = _mic_raw_frontend(frontend)
     import streamlit.components.v1 as components
     digest = hashlib.sha256(frontend.encode()).hexdigest()[:12]
     root=Path(tempfile.gettempdir())/('cm_english_'+digest);root.mkdir(exist_ok=True,parents=True)
