@@ -279,6 +279,15 @@ def claim_identity(client,device,ticket=None):
  if not rows:raise RuntimeError('端末の紐づけを確認できません')
  return valid_uuid(rows[0]['profile_id']),True
 
+# 「えいごの ぶんを きいて えらぼう」は いちばん上のコース。4たく（quiz10）を ぜんぶ 金メダルに するまで 鍵を かける。
+# 教材の版（CONTENT_VERSION）を変えないよう、版と台帳を作ったあとで画面用のメニューにだけ加える
+# （版が変わると、本体でこれまでの英語の記録が別の版あつかいになるため）。
+_QUIZ10_IDS=[m['menu_id'] for m in MENUS if m['category_id'].startswith('quiz10_') and m.get('is_active') is not False]
+for _menu in MENUS:
+ if _menu['learning_stage']=='listening':
+  _menu['unlock_requirements']={**_menu['unlock_requirements'],
+   'all_best_grade_gold':_menu['unlock_requirements']['all_best_grade_gold']+_QUIZ10_IDS}
+
 def publish_catalog(client,url=None):
  for start in range(0,len(CATALOG_ROWS),150):
   batch=[]
@@ -609,9 +618,26 @@ def _english_preview_frontend(frontend):
     return frontend[:end] + ENGLISH_PREVIEW_JS + frontend[end:]
 
 
+LISTENING_GATE_PATCHES=[
+ # きいて えらぶ は、4たくを ぜんぶ 金メダルに してから ひらく（いちばん上のコース）。
+ ("\n return menu.learning_stage==='matching'||menu.learning_stage==='listening';\n}",
+  "\n if(menu.learning_stage==='listening')return (menu.unlock_requirements?.all_best_grade_gold||[]).every(id=>bestGradeFor(id)==='gold');\n return menu.learning_stage==='matching';\n}"),
+ ("const status=locked?(!foundationGold()?'ABCと たんごの 金メダルで ひらく':",
+  "const status=locked?(!foundationGold()?'ABCと たんごの 金メダルで ひらく':m.learning_stage==='listening'?'4たくを ぜんぶ 金メダルに すると ひらく':"),
+]
+
+
+def _english_listening_gate_frontend(frontend):
+    for before, after in LISTENING_GATE_PATCHES:
+        assert frontend.count(before) == 1, before
+        frontend = frontend.replace(before, after, 1)
+    return frontend
+
+
 def component(packed_html):
     frontend = __import__('zlib').decompress(__import__('base64').b64decode(packed_html)).decode('utf-8')
     frontend = _mic_raw_frontend(frontend)
+    frontend = _english_listening_gate_frontend(frontend)
     frontend = _english_preview_frontend(frontend)
     import streamlit.components.v1 as components
     digest = hashlib.sha256(frontend.encode()).hexdigest()[:12]
