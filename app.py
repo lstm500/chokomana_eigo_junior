@@ -634,11 +634,28 @@ def _english_listening_gate_frontend(frontend):
     return frontend
 
 
+
+# 出題の優先（2026-12-17、ちょこまな共通）：
+# ①やったことない問題と前回まちがえた問題（いちばん新しい最初の答えが不正解）を先に（その中はランダム）。
+# ②次に、正解したことはあるが正解率が低い問題（80%未満）を正解率の低い順に。③その次に、しばらく出ていない問題（最後に出た日が古い順）。
+# 正解・不正解のない「見て聞く」問題は②がなく、①のあとは③。決まった組を順に見る「マッチング」の出し方は変えない。
+ENGLISH_PRIORITY_PATCHES = [
+    (" const used=new Map();for(const h of state.history){for(const r of h.responses||[]){used.set(r.question_id,(used.get(r.question_id)||0)+1)}}\n const salt=rand(5);\n return pool.slice().sort((a,b)=>(used.get(a.question_id)||0)-(used.get(b.question_id)||0)||hashNum(a.question_id+salt)-hashNum(b.question_id+salt))",
+     " const st=new Map();for(const h of state.history){const at=Date.parse(h.started_at||'')||0;for(const r of h.responses||[]){const x=st.get(r.question_id)||{n:0,c:0,graded:0,last:null,at:0};x.n++;x.at=Math.max(x.at,at);const hq=qmap[r.question_id];if(hq&&hq.correct_option_id!=null&&r.selected!=='speech_unverified'){const ok=r.selected===hq.correct_option_id;x.graded++;if(ok)x.c++;x.last=ok}st.set(r.question_id,x)}}\n const salt=rand(5),cmKey=q=>{const x=st.get(q.question_id);if(!x||x.last===false)return [0,hashNum(q.question_id+salt)];if(x.graded&&x.c/x.graded<0.8)return [1,x.c/x.graded];return [2,x.at]};\n return pool.slice().sort((a,b)=>{const x=cmKey(a),y=cmKey(b);return x[0]-y[0]||x[1]-y[1]||hashNum(a.question_id+salt)-hashNum(b.question_id+salt)})"),
+]
+
+def _english_priority_frontend(frontend):
+    for before, after in ENGLISH_PRIORITY_PATCHES:
+        assert frontend.count(before) == 1, before[:80]
+        frontend = frontend.replace(before, after, 1)
+    return frontend
+
 def component(packed_html):
     frontend = __import__('zlib').decompress(__import__('base64').b64decode(packed_html)).decode('utf-8')
     frontend = _mic_raw_frontend(frontend)
     frontend = _english_listening_gate_frontend(frontend)
     frontend = _english_preview_frontend(frontend)
+    frontend = _english_priority_frontend(frontend)
     import streamlit.components.v1 as components
     digest = hashlib.sha256(frontend.encode()).hexdigest()[:12]
     root=Path(tempfile.gettempdir())/('cm_english_'+digest);root.mkdir(exist_ok=True,parents=True)
