@@ -174,6 +174,16 @@ for index,(item,spoken,correct_scene,other_scene,explain) in enumerate(SENTENCE_
   'もういちど きいてみよう。',explain,
   'sentence_listening:'+item,'english.listening.sentence', 'automatic','listening',False))
 QUESTION_BY_ID={q['question_id']:q for q in QUESTIONS}
+# 2026-12-18：4たく（quiz）の問題は、出すたびにまちがいの選択肢を同じグループのことばから選び直し、並びもランダムにする。
+# そのため、記録の検査では「同じ問題の種類（question_family_id）・同じ形の選択肢」のことば全体を選べる範囲とする。
+def _option_shape(o):return tuple(sorted(k for k in o if k!='id'))
+OPTION_POOL={}
+for _q in QUESTIONS:
+ if _q['category_id'].startswith('quiz') and _q['assessment_method']=='automatic' and len(_q['options'])>=3:
+  _shape=_option_shape(_q['options'][0])
+  OPTION_POOL[_q['question_id']]={o['id'] for x in QUESTIONS if x['question_family_id']==_q['question_family_id']
+                                  for o in x['options'] if _option_shape(o)==_shape}
+def allowed_option_ids(q):return OPTION_POOL.get(q['question_id']) or {c['id'] for c in q['options']}
 assert len(QUESTIONS)==len(QUESTION_BY_ID)==314
 MENUS=[]
 for kind,(label,description,emoji,stamp,reading,count,seconds) in CAT.items():
@@ -322,7 +332,7 @@ def calculate_summary(raw):
   q=QUESTION_BY_ID.get(a.get('question_id'))
   if not q or f"english.{q['category_id']}.{q['difficulty_id']}"!=menu['menu_id'] or q['question_id'] in seen:raise ValueError('問題が一致しません')
   seen.add(q['question_id']);selected=a.get('selected')
-  if selected not in {c['id'] for c in q['options']}:raise ValueError('選択肢が不正です')
+  if selected not in allowed_option_ids(q):raise ValueError('選択肢が不正です')
   first=None
   if q['assessment_method']=='automatic' and selected!='speech_unverified':
    objective+=1;first=(selected==q['correct_option_id']);correct+=int(first)
@@ -332,7 +342,7 @@ def calculate_summary(raw):
   is_voice=menu['presentation_mode'] in ('voice_alphabet','voice_random10')
   retries=a.get('reanswers') or []
   if not isinstance(retries,list):raise ValueError('再回答が不正です')
-  allowed={o['id'] for o in q['options']}
+  allowed=allowed_option_ids(q)
   if any(not isinstance(r,dict) or r.get('selected') not in allowed for r in retries):raise ValueError('再回答が不正です')
   recognized=selected=='speech_ok' or any(r['selected']=='speech_ok' for r in retries)
   medal_points+=int(recognized if is_voice else first is True)
@@ -376,11 +386,12 @@ def normalize_events(events,profile,content_version=CONTENT_VERSION,app_version=
    chosen_order=sorted(p.get('choice_order') or [])
    expected_order=sorted(c['id'] for c in q['options'])
    legacy_voice_order=sorted(['speech_ok','speech_mismatch']) if q['category_id'] in ('alphabet_6','alphabet_7','speech_words') and content_version!=CONTENT_VERSION else []
-   if chosen_order!=expected_order and chosen_order!=legacy_voice_order:raise ValueError('選択肢が一致しません')
+   varied=q['question_id'] in OPTION_POOL and len(chosen_order)==len(q['options']) and len(set(chosen_order))==len(chosen_order) and set(chosen_order)<=OPTION_POOL[q['question_id']] and q['correct_option_id'] in chosen_order
+   if chosen_order!=expected_order and chosen_order!=legacy_voice_order and not varied:raise ValueError('選択肢が一致しません')
    p.update(skill_ids=q['skill_ids'],question_family_id=q['question_family_id'],related_material_id=q['related_material_id'],passage_id=None)
   if event_type=='response_submitted':
    chosen=(p.get('response_value') or {}).get('choice_id')
-   if chosen not in [c['id'] for c in q['options']]:raise ValueError('回答が不正です')
+   if chosen not in allowed_option_ids(q):raise ValueError('回答が不正です')
    if p.get('response_index') not in (1,2,3):raise ValueError('再回答回数が不正です')
    is_auto=q['assessment_method']=='automatic'
    if chosen=='speech_unverified':
@@ -644,6 +655,26 @@ ENGLISH_PRIORITY_PATCHES = [
      " const st=new Map();for(const h of state.history){const at=Date.parse(h.started_at||'')||0;for(const r of h.responses||[]){const x=st.get(r.question_id)||{n:0,c:0,graded:0,last:null,at:0};x.n++;x.at=Math.max(x.at,at);const hq=qmap[r.question_id];if(hq&&hq.correct_option_id!=null&&r.selected!=='speech_unverified'){const ok=r.selected===hq.correct_option_id;x.graded++;if(ok)x.c++;x.last=ok}st.set(r.question_id,x)}}\n const salt=rand(5),cmKey=q=>{const x=st.get(q.question_id);if(!x||x.last===false)return [0,hashNum(q.question_id+salt)];if(x.graded&&x.c/x.graded<0.8)return [1,x.c/x.graded];return [2,x.at]};\n return pool.slice().sort((a,b)=>{const x=cmKey(a),y=cmKey(b);return x[0]-y[0]||x[1]-y[1]||hashNum(a.question_id+salt)-hashNum(b.question_id+salt)})"),
 ]
 
+ENGLISH_VARIED_OPTIONS_JS = (
+ "function cmShapeKey(o){return Object.keys(o).filter(k=>k!=='id').sort().join(',')}"
+ "function cmShuffle(a){const r=a.slice();for(let i=r.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[r[i],r[j]]=[r[j],r[i]]}return r}"
+ "function cmVaried(s,q){if(!s||!q||!Array.isArray(q.options)||q.options.length<3||q.assessment_method!=='automatic'||!/^quiz/.test(q.category_id||''))return q;"
+ "s.cmOpts=s.cmOpts||{};const shape=cmShapeKey(q.options[0]),pool={};"
+ "for(const x of questions){if(x.question_family_id!==q.question_family_id)continue;for(const o of x.options||[])if(cmShapeKey(o)===shape&&!pool[o.id])pool[o.id]=o}"
+ "let ids=s.cmOpts[q.question_id];if(!Array.isArray(ids)||!ids.every(id=>pool[id])||!ids.includes(q.correct_option_id)){"
+ "const others=cmShuffle(Object.keys(pool).filter(id=>id!==q.correct_option_id)).slice(0,q.options.length-1);"
+ "ids=cmShuffle([q.correct_option_id,...others]);if(ids.length!==q.options.length)ids=cmShuffle(q.options.map(o=>o.id));s.cmOpts[q.question_id]=ids}"
+ "return {...q,options:ids.map(id=>pool[id]||q.options.find(o=>o.id===id))}}"
+)
+
+def _english_varied_options_frontend(frontend):
+    """4たくの問題は、出すたびにまちがいの選択肢を同じグループから選び直し、答えの位置もランダムにする。
+    選んだ並びはそのチャレンジの中では保存し（state.current.cmOpts）、開き直しても同じ並びで出す。"""
+    before = "function currentQuestion(s=state.current){return s&&qmap[s.items[s.position]]}"
+    assert frontend.count(before) == 1
+    return frontend.replace(before, ENGLISH_VARIED_OPTIONS_JS +
+        "function currentQuestion(s=state.current){return s&&cmVaried(s,qmap[s.items[s.position]])}", 1)
+
 def _english_priority_frontend(frontend):
     for before, after in ENGLISH_PRIORITY_PATCHES:
         assert frontend.count(before) == 1, before[:80]
@@ -656,6 +687,7 @@ def component(packed_html):
     frontend = _english_listening_gate_frontend(frontend)
     frontend = _english_preview_frontend(frontend)
     frontend = _english_priority_frontend(frontend)
+    frontend = _english_varied_options_frontend(frontend)
     import streamlit.components.v1 as components
     digest = hashlib.sha256(frontend.encode()).hexdigest()[:12]
     root=Path(tempfile.gettempdir())/('cm_english_'+digest);root.mkdir(exist_ok=True,parents=True)
