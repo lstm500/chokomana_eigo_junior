@@ -681,7 +681,63 @@ def _english_priority_frontend(frontend):
         frontend = frontend.replace(before, after, 1)
     return frontend
 
-def component(packed_html):
+def _cm_publish_page(frontend, folder, static_args=None):
+    """画面を folder に書き出す。変わらない大きな部分は別ファイルにして、ブラウザに覚えさせる（2026-12-22）。
+
+    index.html は Streamlit がキャッシュさせないので、中のプログラムは中身から名前を付けた .js に分ける。
+    static_args（教材など、いつも同じ引数）は、再描画のたびに送り直さず、画面側で受け取った引数に足す。
+    辞書どうしで名前が重なる引数は、毎回送る中身のほうを優先して1段だけ合わせる。
+    """
+    import os
+    folder = Path(folder)
+    retry = ("onerror=\"try{const k='cm_asset_retry',t=Date.now();if(t-(+sessionStorage.getItem(k)||0)>20000)"
+             "{sessionStorage.setItem(k,t);location.reload()}}catch(e){}\"")
+
+    def script(name, content):
+        raw = content.encode('utf-8')
+        target = folder / f"{name}-{hashlib.sha256(raw).hexdigest()[:16]}.js"
+        if not target.exists() or target.stat().st_size != len(raw):
+            part = target.with_name(target.name + '.' + os.urandom(4).hex())
+            part.write_bytes(raw)
+            part.replace(target)
+        return f'<script charset="utf-8" src="{target.name}" {retry}></script>'
+
+    parts, position, first = [], 0, None
+    while (start := frontend.find('<script', position)) >= 0:
+        opened = frontend.index('>', start) + 1
+        closed = frontend.index('</script>', opened)
+        if first is None:
+            first = len(parts) + 1
+        parts.append(frontend[position:start])
+        body = frontend[opened:closed]
+        end = closed + len('</script>')
+        plain = frontend[start:opened] == '<script>' and len(body) > 50000
+        parts.append(script('app', body) if plain else frontend[start:end])
+        position = end
+    parts.append(frontend[position:])
+    if static_args:
+        text = json.dumps(static_args, ensure_ascii=False, separators=(',', ':'))
+        for before, after in (('\\', '\\\\'), ("'", "\\'"), ('\u2028', '\\u2028'), ('\u2029', '\\u2029')):
+            text = text.replace(before, after)
+        # いちばん先に登録するので、画面のプログラムが受け取る前に足し終わる。毎回新しい写しを渡す。
+        parts.insert(first, script('static', "(()=>{const text='" + text + """';
+addEventListener('message',event=>{
+ if(event.source!==parent||event.data?.type!=='streamlit:render'||!event.data.args)return;
+ const args=event.data.args,fixed=JSON.parse(text),plain=v=>v&&typeof v==='object'&&!Array.isArray(v);
+ for(const key in fixed)args[key]=plain(fixed[key])&&plain(args[key])?{...fixed[key],...args[key]}:fixed[key];
+});
+})();"""))
+    part = folder / ('index.html.' + os.urandom(4).hex())
+    part.write_text(''.join(parts), encoding='utf-8')
+    part.replace(folder / 'index.html')
+
+
+# いつも同じ引数（単元と問題。約370KB）。画面側に1回だけ渡し、再描画のたびには送らない。
+def _cm_static_args():
+    return dict(menus=MENUS, questions=QUESTIONS, version=CONTENT_VERSION)
+
+
+def component(packed_html, catalog_stamp=''):
     frontend = __import__('zlib').decompress(__import__('base64').b64decode(packed_html)).decode('utf-8')
     frontend = _mic_raw_frontend(frontend)
     frontend = _english_listening_gate_frontend(frontend)
@@ -689,10 +745,11 @@ def component(packed_html):
     frontend = _english_priority_frontend(frontend)
     frontend = _english_varied_options_frontend(frontend)
     import streamlit.components.v1 as components
-    digest = hashlib.sha256(frontend.encode()).hexdigest()[:12]
+    static_args = _cm_static_args()
+    digest = hashlib.sha256(('split-v1' + json.dumps(static_args, ensure_ascii=False) + frontend).encode()).hexdigest()[:12]
     root=Path(tempfile.gettempdir())/('cm_english_'+digest);root.mkdir(exist_ok=True,parents=True)
     target=root/'index.html'
-    if not target.exists():target.write_text(frontend,encoding='utf-8')
+    if not target.exists():_cm_publish_page(frontend,root,static_args)
     return components.declare_component('cm_english_'+digest,path=str(root))
 
 # Single-file frontend embedded after build. No external frontend.html dependency.
@@ -832,11 +889,11 @@ def main():
   snap=preview.get('snapshot') if isinstance(preview.get('snapshot'),dict) else {}
   q=snap.get('question') if isinstance(snap.get('question'),dict) else {}
   qid=str(q.get('question_id') or preview.get('question_id') or '')
-  args=dict(menus=MENUS,questions=QUESTIONS,version=CONTENT_VERSION,hub_url=hub if https(hub) else '',identity_ready=False,linked=False,graduated_units=[],
+  args=dict(hub_url=hub if https(hub) else '',identity_ready=False,linked=False,graduated_units=[],
             preview_question={'id':preview['id'],'found':bool(preview.get('found')) and any(x.get('question_id')==qid for x in QUESTIONS),'question_id':qid,'menu_id':str(preview.get('menu_id') or '')})
   ctx=st.session_state.get('identity')
   if ctx:args.update(ctx,identity_ready=True)
-  event=st.cache_resource(show_spinner=False)(component)(PACKED_HTML)(**args,hub_speech_speed=None,key='cm_english_board_preview',default=None)
+  event=st.cache_resource(show_spinner=False)(component)(PACKED_HTML,CONTENT_VERSION)(**args,hub_speech_speed=None,key='cm_english_board_preview',default=None)
   if isinstance(event,dict) and event.get('action')=='hello' and event.get('hello_id')!=st.session_state.get('last_hello'):
    st.session_state['last_hello']=event.get('hello_id')
    st.session_state['identity']=dict(profile_id='preview:'+preview['id'][:8],linked=False,history=[],identity_reply_id=event.get('hello_id'),connection_code='preview',link_message='確認モード（記録されません）')
@@ -852,7 +909,7 @@ def main():
    st.session_state['launch_instance']=fingerprint
    st.session_state['pending_launch']=ticket
  ctx=st.session_state.get('identity')
- args=dict(menus=MENUS,questions=QUESTIONS,version=CONTENT_VERSION,hub_url=hub if https(hub) else '',identity_ready=bool(ctx),linked=False)
+ args=dict(hub_url=hub if https(hub) else '',identity_ready=bool(ctx),linked=False)
  if ctx:
   args.update(ctx)
   if ctx.get('linked') and client:
@@ -869,7 +926,7 @@ def main():
  check_graduation()
  args['graduated_units'] = st.session_state.get('_cm_graduation_units', [])
  if st.session_state.get('ack'):args['ack']=st.session_state['ack']
- event=st.cache_resource(show_spinner=False)(component)(PACKED_HTML)(**args,hub_speech_speed=st.query_params.get('cm_speech_speed'),key='cm_english_board_v19_'+st.session_state.get('launch_instance','standalone')[:16],default=None)
+ event=st.cache_resource(show_spinner=False)(component)(PACKED_HTML,CONTENT_VERSION)(**args,hub_speech_speed=st.query_params.get('cm_speech_speed'),key='cm_english_board_v19_'+st.session_state.get('launch_instance','standalone')[:16],default=None)
  if not isinstance(event,dict):return
  if event.get('action')=='hello':
   if event.get('hello_id')==st.session_state.get('last_hello'):return
