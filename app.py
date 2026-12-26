@@ -592,6 +592,162 @@ def _mic_raw_frontend(frontend):
         frontend = frontend.replace(warm, 'getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});stream.getTracks()', 1)
     return frontend
 
+# ── 親への質問：親と一緒に問題を開いたときの「説明」と金メダル（2026-12-26） ─────────────────
+# みまもりの「親への質問」（これ難しい／これを知りたい）から問題を開いたとき（確認モード）だけ動く。
+# 1) 問題を出す前に「どこが難しかった？／何を知りたい？」と聞き、子どもが声で答える（声を文字にして、うまく説明できたかをAIが判定）。
+# 2) 問題が終わったら金メダル：「質」（親に質問した）は必ず、「説」（うまく説明できた）は 1) で合格したとき。合わせて2つ。
+# 判定とメダルの記録は Supabase の chokomana-parent-question が行う（同じ質問でわたすのは1回だけ。声と文は保存しない）。
+# 「親と学習しようリスト」から開いた問題では何もしない。問題そのものは、これまでどおり記録しない。
+CM_PARENT_QUESTION_JS = r"""<script>
+(function(){
+ if(!window.CM_PREVIEW||window.cmParentQuestion)return;
+ const API='https://keewulninyoeylgflshb.supabase.co/functions/v1/chokomana-parent-question';
+ const S={};
+ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const ruby=s=>esc(s).replace(/\{([^|{}]+)\|([^{}]+)\}/g,'<ruby>$1<rt>$2</rt></ruby>');
+ const plain=s=>String(s??'').replace(/\{([^|{}]+)\|[^{}]+\}/g,'$1');
+ async function call(body,ms){
+  const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(ms)});
+  const out=await r.json().catch(()=>({}));if(!r.ok||!out.ok)throw Error(out.error||'');return out}
+ function say(text){try{const u=new SpeechSynthesisUtterance(plain(text));u.lang='ja-JP';speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
+ function quiet(){try{speechSynthesis.cancel()}catch(e){}}
+ let styled=false;
+ function css(){if(styled)return;styled=true;const st=document.createElement('style');st.textContent=
+  'html.cm-pq-active .cm-preview-end{display:none!important}'+
+  'html.cm-pq-active #cmPqIntro#cmPqIntro{display:block!important}'+
+  '#cmPqIntro{box-sizing:border-box;max-width:640px;margin:12px auto;padding:16px 14px;border:2px solid #e2c56d;border-radius:16px;background:#fffdf4;color:#24231f;text-align:center;font-family:inherit}'+
+  '#cmPqIntro h2{margin:0 0 8px;font-size:22px;line-height:2}'+
+  '#cmPqIntro rt,#cmPqMedals rt{font-size:.5em}'+
+  '#cmPqIntro .cm-pq-label{margin:0 0 8px;padding:8px 10px;border-radius:10px;background:#f3efe2;font-size:15px;line-height:1.6;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}'+
+  '#cmPqIntro .cm-pq-sub{margin:0 0 10px;font-size:15px;line-height:2}'+
+  '#cmPqIntro .cm-pq-state{min-height:34px;margin:6px 0;font-size:17px;font-weight:700;line-height:2;color:#2f6c5c}'+
+  '#cmPqIntro .cm-pq-said{margin:8px 0;padding:8px 10px;border:1px solid #cfd9d5;border-radius:10px;background:#fff;text-align:left}'+
+  '#cmPqIntro .cm-pq-said small{display:block;font-size:12px;color:#52645d;line-height:2}'+
+  '#cmPqIntro .cm-pq-said p{margin:0;font-size:18px;line-height:2;overflow-wrap:anywhere}'+
+  '#cmPqIntro .cm-pq-actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:10px 0 6px}'+
+  '#cmPqIntro .cm-pq-btn{box-sizing:border-box;min-height:54px;padding:8px 18px;border:2px solid #2f6c5c;border-radius:14px;background:#fff;color:#2f6c5c;font-family:inherit;font-size:18px;font-weight:700;line-height:1.8;cursor:pointer}'+
+  '#cmPqIntro .cm-pq-btn.primary{background:#2f6c5c;color:#fff}'+
+  '#cmPqIntro .cm-pq-skip{margin-top:6px;padding:6px 10px;border:0;background:none;color:#6b6b6b;font-family:inherit;font-size:13px;line-height:2;text-decoration:underline;cursor:pointer}'+
+  '#cmPqMedals{margin:14px auto 4px;text-align:center}'+
+  '#cmPqMedals .cm-pq-get{margin:0 0 8px;font-size:22px;font-weight:700;line-height:2;color:#8a5a00}'+
+  '#cmPqMedals .cm-pq-row{display:flex;gap:18px;justify-content:center;flex-wrap:wrap}'+
+  '#cmPqMedals figure{margin:0;width:132px}'+
+  '#cmPqMedals .cm-pq-medal{display:flex;flex-direction:column;align-items:center;justify-content:center;width:92px;height:92px;margin:0 auto 4px;border-radius:50%;border:4px solid #b98900;background:radial-gradient(circle at 32% 28%,#fff6c2,#f2c230 58%,#c8930a);box-shadow:0 2px 6px rgba(0,0,0,.25);color:#5b3d00}'+
+  '#cmPqMedals .cm-pq-medal ruby{font-size:40px;font-weight:700;line-height:1.1}'+
+  '#cmPqMedals .cm-pq-medal rt{font-size:12px;font-weight:400}'+
+  '#cmPqMedals figcaption{font-size:14px;line-height:2;color:#24231f}';
+  document.head.append(st)}
+ const toB64=blob=>new Promise((ok,ng)=>{const f=new FileReader();f.onload=()=>ok(String(f.result).split(',')[1]||'');f.onerror=()=>ng(Error());f.readAsDataURL(blob)});
+
+ // 問題を出す前に、説明を聞く。終わったら（説明しないで進むときも）start() を1回だけ呼ぶ。
+ async function before(id,start,opts){
+  opts=opts||{};const s=S[id]||(S[id]={});
+  const fit=()=>{try{opts.resize&&opts.resize()}catch(e){}try{window.dispatchEvent(new Event('resize'))}catch(e){}};
+  let box=null,done=false,current=null;
+  const go=()=>{if(done)return;done=true;if(current)current.cancel();quiet();if(box)box.remove();document.documentElement.classList.remove('cm-pq-active');fit();start()};
+  if(!s.info){try{s.info=await call({action:'start',id},12000)}catch(e){s.info=null}}
+  // 親への質問ではない・通信できない・「説」をもう持っている → そのまま問題へ。
+  if(!s.info||!s.info.question||(s.info.medals&&s.info.medals.explain)||s.token)return go();
+  css();
+  const know=s.info.kind==='know';
+  const Q=know?'この{問題|もんだい}で、{何|なに}を{知|し}りたい？':'この{問題|もんだい}は、どこが{難|むずか}しかった？';
+  box=document.createElement('section');box.id='cmPqIntro';box.dataset.cmText='off';
+  box.innerHTML='<h2>'+ruby(Q)+'</h2><p class="cm-pq-label"></p>'+
+   '<p class="cm-pq-sub">'+ruby('{声|こえ}で{教|おし}えてね。うまく{説明|せつめい}できたら、{金|きん}メダルを1つもらえるよ。')+'</p>'+
+   '<div class="cm-pq-state" role="status" aria-live="polite"></div><div class="cm-pq-said" hidden></div><div class="cm-pq-actions"></div>'+
+   '<button type="button" class="cm-pq-skip">'+ruby('{説明|せつめい}しないで{問題|もんだい}へ')+'</button>';
+  box.querySelector('.cm-pq-label').textContent=String(s.info.label||'');
+  box.querySelector('.cm-pq-skip').onclick=go;
+  try{(opts.mount||(c=>document.body.prepend(c)))(box)}catch(e){document.body.prepend(box)}
+  document.documentElement.classList.add('cm-pq-active');
+  const state=box.querySelector('.cm-pq-state'),said=box.querySelector('.cm-pq-said'),actions=box.querySelector('.cm-pq-actions');
+  const button=(text,fn,cls)=>{const b=document.createElement('button');b.type='button';b.className='cm-pq-btn'+(cls?' '+cls:'');b.innerHTML=ruby(text);b.onclick=fn;return b};
+  const show=(lines,buttons)=>{state.innerHTML=[].concat(lines).filter(Boolean).map(ruby).join('<br>');actions.replaceChildren(...buttons);fit()};
+  const talk=()=>button('🎤 {話|はな}す',record,'primary'),again=()=>button('🎤 もう{一度|いちど}{話|はな}す',record,'primary'),next=cls=>button('{問題|もんだい}へ{進|すす}む',go,cls);
+  const idle=()=>show('',[talk(),button('🔊 もう{一度|いちど}{聞|き}く',()=>say(Q))]);
+
+  async function judge(blob){
+   show('{考|かんが}えているよ…（{声|こえ}を{文字|もじ}にしているよ）',[]);
+   let out;
+   try{out=await call({action:'judge',id,audio:await toB64(blob),mime:blob.type||''},70000)}
+   catch(e){if(done)return;return show(e&&e.message?e.message:'うまく{聞|き}き{取|と}れなかったよ。もう{一度|いちど}{話|はな}してね。',[again(),next()])}
+   if(done)return;
+   if(!out.heard)return show('{声|こえ}が{聞|き}こえなかったよ。もう{一度|いちど}{話|はな}してね。',[again(),next()]);
+   said.hidden=false;said.innerHTML='<small>'+ruby('きみの{説明|せつめい}')+'</small><p>'+ruby(out.transcript||'')+'</p>';
+   if(out.explained){
+    s.token=out.token||null;say((out.reply||'')+'　よく説明できたね。');
+    show(['⭕ '+(out.reply||'よく{説明|せつめい}できたね！'),'{問題|もんだい}が{終|お}わったら「{説|せつ}」の{金|きん}メダルをもらえるよ。'],[next('primary')]);
+   }else{
+    say(out.reply||'もう少しくわしく教えてね。');
+    show([out.reply||'もう{少|すこ}しくわしく{教|おし}えてね。'],[again(),next()]);
+   }
+  }
+
+  async function record(){
+   if(current)return;quiet();
+   const MR=window.MediaRecorder;
+   if(!MR||!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)return show('この{画面|がめん}ではマイクを{使|つか}えないよ。',[next('primary')]);
+   let stream;
+   // マイクの音声処理（エコー除去・雑音除去・自動音量調整）は使わない（ほかの録音と同じ設定）。
+   try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+   catch(e){return show('マイクを{使|つか}えなかったよ。マイクを{許可|きょか}してから、もう{一度|いちど}{押|お}してね。',[talk(),next()])}
+   if(done){stream.getTracks().forEach(t=>t.stop());return}
+   const type=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(t=>{try{return MR.isTypeSupported(t)}catch(e){return false}})||'';
+   let rec;
+   try{rec=new MR(stream,type?{mimeType:type,audioBitsPerSecond:32000}:undefined)}
+   catch(e){stream.getTracks().forEach(t=>t.stop());return show('{録音|ろくおん}を{始|はじ}められなかったよ。',[talk(),next()])}
+   const chunks=[];let voiced=false,ended=false,cancelled=false,ctx=null,frame=0,timer=0;
+   const stop=manual=>{if(ended)return;ended=true;if(manual)voiced=true;clearTimeout(timer);cancelAnimationFrame(frame);try{rec.stop()}catch(e){}};
+   rec.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+   rec.onstop=()=>{stream.getTracks().forEach(t=>t.stop());try{ctx&&ctx.close()}catch(e){}current=null;
+    if(cancelled||done)return;
+    if(!voiced||!chunks.length)return show('{声|こえ}が{聞|き}こえなかったよ。もう{一度|いちど}{話|はな}してね。',[again(),next()]);
+    judge(new Blob(chunks,{type:rec.mimeType||type||'audio/webm'}))};
+   // 話し終わったら自動で止める：声が出たあと、静かな時間が1.8秒つづいたら終わり。
+   try{
+    ctx=new (window.AudioContext||window.webkitAudioContext)();
+    const an=ctx.createAnalyser();an.fftSize=1024;ctx.createMediaStreamSource(stream).connect(an);
+    const buf=new Float32Array(an.fftSize);let floor=0,n=0,quietAt=0;const t0=performance.now();
+    const tick=()=>{if(ended)return;an.getFloatTimeDomainData(buf);let sum=0;for(let i=0;i<buf.length;i++)sum+=buf[i]*buf[i];
+     const rms=Math.sqrt(sum/buf.length),now=performance.now();
+     if(now-t0<400){floor=(floor*n+rms)/(n+1);n++}
+     else if(rms>Math.max(.006,floor*3)){voiced=true;quietAt=0}
+     else if(voiced){quietAt=quietAt||now;if(now-quietAt>1800)return stop(false)}
+     else if(now-t0>10000)return stop(false);
+     frame=requestAnimationFrame(tick)};
+    tick();
+   }catch(e){voiced=true}
+   try{rec.start()}catch(e){stream.getTracks().forEach(t=>t.stop());try{ctx&&ctx.close()}catch(e2){}return show('{録音|ろくおん}を{始|はじ}められなかったよ。',[talk(),next()])}
+   timer=setTimeout(()=>stop(false),25000);
+   current={cancel(){cancelled=true;stop(false)}};
+   show(['{聞|き}いているよ…','{話|はな}し{終|お}わると、{自動|じどう}で{止|と}まるよ。'],[button('{話|はな}し{終|お}わった',()=>stop(true),'primary')]);
+  }
+  idle();say(Q);
+ }
+
+ // 問題が終わったとき：金メダルをわたして、終わりの画面（.cm-preview-end）に見せる。
+ async function after(id,opts){
+  opts=opts||{};const s=S[id]||(S[id]={});
+  if(s.info&&!s.info.question)return;
+  const draw=()=>{const host=document.querySelector('.cm-preview-end');if(!host||!s.result)return;
+   const old=host.querySelector('#cmPqMedals');if(old)old.remove();
+   const got=s.result.awarded||[];if(!got.length)return;css();
+   const d=document.createElement('div');d.id='cmPqMedals';d.dataset.cmText='off';
+   d.innerHTML='<p class="cm-pq-get">'+ruby('{金|きん}メダルを '+got.length+'つ ゲット！')+'</p><div class="cm-pq-row">'+
+    got.map(m=>'<figure><span class="cm-pq-medal"><ruby>'+esc(m.char)+'<rt>'+esc(m.reading)+'</rt></ruby></span><figcaption>'+
+     ruby(m.key==='explain'?'うまく{説明|せつめい}できた':'{親|おや}に{質問|しつもん}できた')+'</figcaption></figure>').join('')+'</div>';
+   host.append(d);try{opts.resize&&opts.resize()}catch(e){}try{window.dispatchEvent(new Event('resize'))}catch(e){}};
+  if(s.result)return draw();
+  if(s.finishing)return;s.finishing=true;
+  try{s.result=await call({action:'finish',id,token:s.token||null},15000)}catch(e){s.finishing=false;return}
+  if((s.result.awarded||[]).length)say('金メダルを'+s.result.awarded.length+'つゲット！');
+  draw();
+ }
+ window.cmParentQuestion={before,after};
+})();
+</script>"""
+
+
 CM_PREVIEW_HEAD_JS = r"""<script>
 // 確認モード（みまもりの「むずかしい」から開いたとき）。この画面では端末にも記録を残さない。
 (function(){const re=/[?&]cm_preview=[0-9a-fA-F-]{36}(?:&|#|$)/;let on=false;try{on=re.test(window.parent.location.search)}catch(e){}try{on=on||re.test(document.referrer||'')}catch(e){}
@@ -608,7 +764,7 @@ ENGLISH_PREVIEW_JS = r"""<style>.cm-preview-banner{position:sticky;top:0;z-index
 (function(){
  if(!window.CM_PREVIEW)return;
  document.documentElement.classList.add('cm-preview');
- let pargs=null,startedFor=null;
+ let pargs=null,startedFor=null,pqBusy=false,pqDone=null;
  const ruby=s=>String(s).replace(/\{([^|{}]+)\|([^{}]+)\}/g,'<ruby>$1<rt>$2</rt></ruby>');
  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const banner=document.createElement('div');banner.className='cm-preview-banner';banner.setAttribute('role','status');
@@ -633,10 +789,14 @@ ENGLISH_PREVIEW_JS = r"""<style>.cm-preview-banner{position:sticky;top:0;z-index
   if(!window.CM_PREVIEW_SAFE)return panel('この{画面|がめん}では{確認|かくにん}モードを{使|つか}えません。',false);
   if(!pargs)return panel('{問題|もんだい}を{読|よ}み{込|こ}んでいます…',false);
   if(!pargs.found)return panel('この{問題|もんだい}は{見|み}つかりませんでした。',false);
-  if(startedFor){const o=outcome();return panel((o?o+'<br>':'')+'{確認|かくにん}が{終|お}わりました（{記録|きろく}はされていません）。',true)}
+  if(startedFor){const o=outcome();panel((o?o+'<br>':'')+'{確認|かくにん}が{終|お}わりました（{記録|きろく}はされていません）。',true);
+   // 親への質問：問題に答え終わっていたら金メダル（質・説）。途中でやめたときは出さない。
+   if(window.cmParentQuestion&&pargs&&((state.history[0]||{}).responses||[]).length)cmParentQuestion.after(pargs.id);return}
   return panel('{問題|もんだい}を{準備|じゅんび}しています…',false)};
  function go(){
   if(!window.CM_PREVIEW_SAFE||!pargs||!pargs.found||!identityReady||startedFor===pargs.id)return;
+  // 親への質問：問題を出す前に「どこが難しかった？／何を知りたい？」を声で聞く（終わったら go() にもどる）。
+  if(window.cmParentQuestion&&pqDone!==pargs.id&&qmap[pargs.question_id]){if(!pqBusy){pqBusy=true;const id=pargs.id;cmParentQuestion.before(id,()=>{pqBusy=false;pqDone=id;go()},{mount:c=>banner.after(c)})}return}
   const q=qmap[pargs.question_id],m=q&&(mmap[pargs.menu_id]||menus.find(x=>x.category_id===q.category_id&&x.difficulty_id===q.difficulty_id));
   startedFor=pargs.id;
   if(!q||!m){pargs={...pargs,found:false};render();return}
@@ -655,7 +815,7 @@ def _english_preview_frontend(frontend):
     """みまもりの「むずかしい」一覧から開いた1問を、記録せずに解ける確認モード。"""
     head = '<head><meta charset="UTF-8">'
     assert frontend.count(head) == 1
-    frontend = frontend.replace(head, head + CM_PREVIEW_HEAD_JS, 1)
+    frontend = frontend.replace(head, head + CM_PREVIEW_HEAD_JS + CM_PARENT_QUESTION_JS, 1)
     end = frontend.rindex('</body>')
     return frontend[:end] + ENGLISH_PREVIEW_JS + frontend[end:]
 
